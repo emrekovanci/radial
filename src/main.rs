@@ -433,33 +433,37 @@ impl RadialApp {
         // except for selected/hovered nodes which always get their label.
         let font_size = (10.5 * self.zoom).clamp(8.5, 14.5);
         let pad = 3.5_f32;
+        let char_w = font_size * 0.60;
+        let line_h = font_size * 1.25;
 
-        let mut order: Vec<usize> = (0..self.nodes.len()).collect();
-        order.sort_unstable_by_key(|&i| {
-            if Some(i) == self.selected { 0usize }
-            else if Some(i) == self.hover { 1 }
-            else { 2 + self.nodes[i].depth }
-        });
+        // Pre-compute every visible node's screen position once.
+        // This is used to check whether a label area is physically clear of
+        // other nodes – the rule is symmetric and order-independent, so every
+        // node gets the exact same treatment at the same zoom level.
+        let screens: Vec<Option<Pos2>> = (0..self.nodes.len())
+            .map(|i| {
+                let n = &self.nodes[i];
+                let s = self.world_to_screen(n.x, n.y, center);
+                if rect.expand(60.0).contains(s) { Some(s) } else { None }
+            })
+            .collect();
 
-        let mut occupied: Vec<egui::Rect> = Vec::new();
+        for idx in 0..self.nodes.len() {
+            let screen = match screens[idx] { Some(s) => s, None => continue };
 
-        for idx in order {
             let node = &self.nodes[idx];
-            let screen = self.world_to_screen(node.x, node.y, center);
-            if !rect.expand(60.0).contains(screen) { continue; }
-
             let is_selected = self.selected == Some(idx);
             let is_hover    = self.hover    == Some(idx);
             let forced      = is_selected || is_hover;
 
-            // zoom gate: hide ordinary labels when too zoomed out
+            // Below this zoom ordinary labels are fully hidden.
             if !forced && self.zoom < 0.7 { continue; }
 
             let info = match &node.info { Some(i) => i, None => continue };
 
-            // node screen radius (same formula as the node-draw pass)
-            let n_ch = node.children.len();
-            let imp  = if n_ch > 0 { 1.0 + (n_ch as f32).ln() * 0.08 } else { 1.0 };
+            // Node screen radius (mirrors the node-draw pass).
+            let n_ch   = node.children.len();
+            let imp    = if n_ch > 0 { 1.0 + (n_ch as f32).ln() * 0.08 } else { 1.0 };
             let base_r = NODE_RADIUS * imp;
             let node_r = if forced {
                 (base_r * 1.6 * self.zoom.sqrt()).clamp(3.0, 22.0)
@@ -467,18 +471,12 @@ impl RadialApp {
                 (base_r * self.zoom.sqrt()).clamp(2.0, 18.0)
             };
 
-            // label text: always show name + PID so identical names are
-            // distinguishable; PID line dimmer than name
             let name_line = info.name.as_str();
             let pid_line  = format!("PID {}", info.pid);
 
-            // estimate bounding box (monospace: ~0.60 × font_size per char)
-            let char_w   = font_size * 0.60;
-            let line_h   = font_size * 1.25;
-            let text_w   = name_line.len().max(pid_line.len()) as f32 * char_w;
-            let text_h   = line_h * 2.0;
+            let text_w = name_line.len().max(pid_line.len()) as f32 * char_w;
+            let text_h = line_h * 2.0;
 
-            // place label to the right of the node, vertically centred
             let lx = screen.x + node_r + 5.0;
             let ly = screen.y - text_h * 0.5;
             let label_rect = egui::Rect::from_min_size(
@@ -486,15 +484,18 @@ impl RadialApp {
                 Vec2::new(text_w + pad * 2.0, text_h + pad * 2.0),
             );
 
-            // collision check (forced nodes skip it)
+            // Symmetric space check: hide the label if any OTHER node's
+            // centre falls inside the label rectangle.  This is the same
+            // test for every node regardless of iteration order, so the
+            // result is fully consistent at any zoom level.
             if !forced {
-                if occupied.iter().any(|r| r.intersects(label_rect)) {
-                    continue;
-                }
+                let crowded = screens.iter().enumerate().any(|(j, &s)| {
+                    j != idx && s.map(|p| label_rect.contains(p)).unwrap_or(false)
+                });
+                if crowded { continue; }
             }
-            occupied.push(label_rect);
 
-            // solid background for contrast
+            // Solid background for contrast.
             let bg_alpha: u8 = if forced { 230 } else { 185 };
             painter.rect_filled(
                 label_rect,
@@ -515,7 +516,7 @@ impl RadialApp {
                 ),
             );
 
-            // name line
+            // Name line.
             let name_col = if is_selected {
                 Color32::WHITE
             } else if is_hover {
@@ -531,7 +532,7 @@ impl RadialApp {
                 name_col,
             );
 
-            // PID line (dimmer, slightly smaller)
+            // PID line (dimmer, slightly smaller).
             let pid_fs  = (font_size * 0.88).max(7.5);
             let pid_col = Color32::from_rgba_premultiplied(160, 175, 200, 200);
             painter.text(
