@@ -127,16 +127,19 @@ impl RadialApp {
 
         Self::compute_subtree_sizes(&mut nodes, &root_children);
 
-        let total: usize = root_children.iter().map(|&i| nodes[i].subtree_size).sum();
-        let angle_per_unit = if total > 0 {
-            std::f32::consts::TAU / total as f32
+        let total_weight: f32 = root_children
+            .iter()
+            .map(|&i| Self::angle_weight(nodes[i].subtree_size))
+            .sum();
+        let angle_per_unit = if total_weight > 0.0 {
+            std::f32::consts::TAU / total_weight
         } else {
             0.0
         };
 
         let mut cursor = 0.0_f32;
         for &ri in &root_children {
-            let span = nodes[ri].subtree_size as f32 * angle_per_unit;
+            let span = Self::angle_weight(nodes[ri].subtree_size) * angle_per_unit;
             Self::layout_node(&mut nodes, ri, 0, cursor, cursor + span);
             cursor += span;
         }
@@ -169,6 +172,17 @@ impl RadialApp {
         }
     }
 
+    /// Angle weight for a subtree: sqrt-scaled so large subtrees don't
+    /// dominate, plus a per-node minimum so tiny leaves aren't invisible.
+    fn angle_weight(subtree_size: usize) -> f32 {
+        // Each node contributes a minimum of 1 unit regardless of depth,
+        // plus a sqrt bonus for its descendants.  This keeps direct children
+        // roughly evenly spaced while still giving larger subtrees more room.
+        const MIN_PER_NODE: f32 = 1.0;
+        let extra = ((subtree_size as f32) - 1.0).max(0.0).sqrt();
+        MIN_PER_NODE + extra * 0.5
+    }
+
     fn layout_node(
         nodes: &mut Vec<TreeNode>,
         idx: usize,
@@ -184,23 +198,26 @@ impl RadialApp {
         nodes[idx].x = r * angle.cos();
         nodes[idx].y = r * angle.sin();
 
-        let total_sub: usize = nodes[idx]
-            .children
+        let children: Vec<usize> = nodes[idx].children.clone();
+        if children.is_empty() {
+            return;
+        }
+
+        let total_weight: f32 = children
             .iter()
-            .map(|&c| nodes[c].subtree_size)
+            .map(|&c| Self::angle_weight(nodes[c].subtree_size))
             .sum();
 
         let span = angle_end - angle_start;
-        let angle_per_unit = if total_sub > 0 {
-            span / total_sub as f32
+        let angle_per_unit = if total_weight > 0.0 {
+            span / total_weight
         } else {
             0.0
         };
 
-        let children: Vec<usize> = nodes[idx].children.clone();
         let mut cursor = angle_start;
         for &ci in &children {
-            let child_span = nodes[ci].subtree_size as f32 * angle_per_unit;
+            let child_span = Self::angle_weight(nodes[ci].subtree_size) * angle_per_unit;
             Self::layout_node(nodes, ci, depth + 1, cursor, cursor + child_span);
             cursor += child_span;
         }
