@@ -295,54 +295,7 @@ impl RadialApp {
             return;
         }
 
-        // ── pass 1: sector backgrounds ────────────────────────────────────────
-        // Only draw for genuinely dense clusters:
-        //   • depth >= 2  (shallow rings cover huge arcs and create color soup)
-        //   • 6+ children (single-digit children don't need grouping help)
-        //   • arc span < 100°  (wide sectors are background noise, not helpers)
-        const MIN_CHILDREN_FOR_SECTOR: usize = 6;
-        const MAX_SECTOR_SPAN: f32 = std::f32::consts::TAU / 3.6; // ~100°
-
-        for idx in 0..self.nodes.len() {
-            let node = &self.nodes[idx];
-            let n_children = node.children.len();
-
-            if node.depth < 2 { continue; }
-            if n_children < MIN_CHILDREN_FOR_SECTOR { continue; }
-
-            let span = node.angle_end - node.angle_start;
-            if span < 0.01 || span > MAX_SECTOR_SPAN { continue; }
-
-            // radii: the band between this node's ring and the next
-            let r_inner = ((node.depth as f32 + 1.0) * RADIUS_STEP + RADIUS_STEP * 0.38)
-                * self.zoom;
-            let r_outer = ((node.depth as f32 + 2.0) * RADIUS_STEP - RADIUS_STEP * 0.12)
-                * self.zoom;
-            if r_outer <= r_inner { continue; }
-
-            // subtle alpha – just enough to show grouping, not to overpower
-            let alpha = (8.0 + (n_children as f32).ln() * 4.0).clamp(8.0, 28.0) as u8;
-            let c = depth_color(node.depth);
-            let fill = Color32::from_rgba_premultiplied(
-                (c.r() as f32 * 0.55) as u8,
-                (c.g() as f32 * 0.55) as u8,
-                (c.b() as f32 * 0.55) as u8,
-                alpha,
-            );
-            let border = Color32::from_rgba_premultiplied(c.r(), c.g(), c.b(), alpha + 12);
-
-            painter.add(annular_sector(
-                root_screen,
-                r_inner,
-                r_outer,
-                node.angle_start,
-                node.angle_end,
-                fill,
-                border,
-            ));
-        }
-
-        // ── pass 2: edges ─────────────────────────────────────────────────────
+        // ── edges ─────────────────────────────────────────────────────────────
         for node in &self.nodes {
             let ns = self.world_to_screen(node.x, node.y, center);
             for &ci in &node.children {
@@ -505,48 +458,7 @@ impl RadialApp {
     }
 }
 
-// ─── drawing helpers ──────────────────────────────────────────────────────────
 
-/// Build a filled annular sector (donut slice) as an egui Shape.
-/// `center` is in screen space; radii are in screen pixels.
-fn annular_sector(
-    center: Pos2,
-    r_inner: f32,
-    r_outer: f32,
-    a0: f32,
-    a1: f32,
-    fill: Color32,
-    stroke_color: Color32,
-) -> egui::Shape {
-    let span = a1 - a0;
-    // enough segments for a smooth arc; at least 2
-    let segs = ((span.abs() / std::f32::consts::TAU * 72.0) as usize).max(2);
-    let mut pts: Vec<Pos2> = Vec::with_capacity(segs * 2 + 4);
-
-    // outer arc (a0 → a1)
-    for i in 0..=segs {
-        let a = a0 + span * i as f32 / segs as f32;
-        pts.push(Pos2::new(
-            center.x + r_outer * a.cos(),
-            center.y + r_outer * a.sin(),
-        ));
-    }
-    // inner arc (a1 → a0, reversed)
-    for i in (0..=segs).rev() {
-        let a = a0 + span * i as f32 / segs as f32;
-        pts.push(Pos2::new(
-            center.x + r_inner * a.cos(),
-            center.y + r_inner * a.sin(),
-        ));
-    }
-
-    egui::Shape::Path(egui::epaint::PathShape {
-        points: pts,
-        closed: true,
-        fill,
-        stroke: Stroke::new(0.6, stroke_color),
-    })
-}
 
 // ─── helper ───────────────────────────────────────────────────────────────────
 
