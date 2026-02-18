@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 // ─── constants ───────────────────────────────────────────────────────────────
 
-const RADIUS_STEP: f32 = 90.0;
+const DEFAULT_RADIUS_STEP: f32 = 90.0;
 const NODE_RADIUS: f32 = 6.0;
 const UPDATE_INTERVAL_SECS: u64 = 3;
 
@@ -59,6 +59,7 @@ struct RadialApp {
     hover: Option<usize>,
     zoom: f32,
     offset: Vec2,
+    radius_step: f32,
 
     sys: System,
     last_update: Instant,
@@ -75,6 +76,7 @@ impl Default for RadialApp {
             hover: None,
             zoom: 1.0,
             offset: Vec2::ZERO,
+            radius_step: 90.0,
 
             sys: System::new_all(),
             last_update: Instant::now() - Duration::from_secs(UPDATE_INTERVAL_SECS + 1),
@@ -137,10 +139,20 @@ impl RadialApp {
             0.0
         };
 
+        // Adaptive ring spacing: ensure that even at the deepest estimated
+        // level every leaf node has at least TARGET_ARC world-pixels of arc,
+        // which translates to a visible drawn radius of ~TARGET_ARC * 0.44.
+        const TARGET_ARC: f32 = 14.0;   // minimum arc in world pixels
+        const EST_MAX_DEPTH: f32 = 7.0; // typical max Windows process depth
+        let needed_step = (TARGET_ARC * total_weight)
+            / ((EST_MAX_DEPTH + 1.0) * std::f32::consts::TAU);
+        self.radius_step = needed_step.max(DEFAULT_RADIUS_STEP).min(300.0);
+        let rs = self.radius_step;
+
         let mut cursor = 0.0_f32;
         for &ri in &root_children {
             let span = Self::angle_weight(nodes[ri].subtree_size) * angle_per_unit;
-            Self::layout_node(&mut nodes, ri, 0, cursor, cursor + span);
+            Self::layout_node(&mut nodes, ri, 0, cursor, cursor + span, rs);
             cursor += span;
         }
 
@@ -189,9 +201,10 @@ impl RadialApp {
         depth: usize,
         angle_start: f32,
         angle_end: f32,
+        rs: f32,
     ) {
         let angle = (angle_start + angle_end) / 2.0;
-        let r = (depth as f32 + 1.0) * RADIUS_STEP;
+        let r = (depth as f32 + 1.0) * rs;
         nodes[idx].depth = depth;
         nodes[idx].angle_start = angle_start;
         nodes[idx].angle_end = angle_end;
@@ -218,7 +231,7 @@ impl RadialApp {
         let mut cursor = angle_start;
         for &ci in &children {
             let child_span = Self::angle_weight(nodes[ci].subtree_size) * angle_per_unit;
-            Self::layout_node(nodes, ci, depth + 1, cursor, cursor + child_span);
+            Self::layout_node(nodes, ci, depth + 1, cursor, cursor + child_span, rs);
             cursor += child_span;
         }
     }
@@ -293,7 +306,7 @@ impl RadialApp {
 
         // guide rings
         for depth in 1..=16 {
-            let r = depth as f32 * RADIUS_STEP * self.zoom;
+            let r = depth as f32 * self.radius_step * self.zoom;
             painter.circle_stroke(
                 root_screen,
                 r,
@@ -376,7 +389,7 @@ impl RadialApp {
             // Two adjacent nodes each contribute radius on each side, so the
             // maximum safe radius is arc_screen * 0.44 (leaving ~12% gap).
             let angle_span = node.angle_end - node.angle_start;
-            let ring_r_world = (node.depth as f32 + 1.0) * RADIUS_STEP;
+            let ring_r_world = (node.depth as f32 + 1.0) * self.radius_step;
             let arc_screen = ring_r_world * self.zoom * angle_span;
             let max_r_packing = (arc_screen * 0.44).max(2.0);
             let radius = radius_unclamped.min(max_r_packing);
