@@ -908,16 +908,35 @@ impl eframe::App for RadialApp {
                                 );
                             }
 
-                            if let Some(ppid) = info.parent_pid {
-                                if ui.button(format!("↑ Go to parent ({})", ppid)).clicked() {
-                                    if let Some(pi) = self.nodes.iter().position(|n| {
-                                        n.info.as_ref().map(|i| i.pid) == Some(ppid)
-                                    }) {
+                            // Determine the button label and whether the parent
+                            // node exists in our list (it may have exited).
+                            let parent_in_tree = info.parent_pid.and_then(|pp| {
+                                self.nodes.iter().position(|n| {
+                                    n.info.as_ref().map(|i| i.pid) == Some(pp)
+                                })
+                            });
+
+                            let btn_label = match (info.parent_pid, parent_in_tree) {
+                                (Some(pp), Some(_)) => format!("↑ Go to parent (PID {})", pp),
+                                (Some(pp), None)    => format!("↑ Go to System root  (parent PID {} not found)", pp),
+                                (None, _)           => "↑ Go to System root".to_string(),
+                            };
+
+                            if ui.button(&btn_label).clicked() {
+                                match parent_in_tree {
+                                    Some(pi) => {
+                                        // Parent exists — select and centre it.
                                         self.selected = Some(pi);
                                         self.offset = Vec2 {
                                             x: -self.nodes[pi].x,
                                             y: -self.nodes[pi].y,
                                         };
+                                    }
+                                    None => {
+                                        // Parent not in list (exited / virtual root).
+                                        // Centre the view on the System origin (0, 0).
+                                        self.selected = None;
+                                        self.offset   = Vec2::ZERO;
                                     }
                                 }
                             }
