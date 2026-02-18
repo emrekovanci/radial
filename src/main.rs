@@ -48,6 +48,8 @@ struct TreeNode {
     angle_end: f32,
     x: f32,
     y: f32,
+    /// Color inherited from the top-level ancestor; used for edge drawing.
+    lineage_color: Color32,
 }
 
 // ─── app ─────────────────────────────────────────────────────────────────────
@@ -162,6 +164,22 @@ impl RadialApp {
 
         self.nodes = nodes;
         self.root_children = root_children;
+
+        // Assign each top-level process a unique hue derived from its PID,
+        // then propagate that colour down through all descendants.
+        // This lets you visually trace any branch back to its root process.
+        for &ri in &self.root_children {
+            let pid = self.nodes[ri].info.as_ref().map(|i| i.pid).unwrap_or(0);
+            let color = pid_to_hue_color(pid);
+            let mut stack = vec![ri];
+            while let Some(idx) = stack.pop() {
+                self.nodes[idx].lineage_color = color;
+                let children: Vec<usize> = self.nodes[idx].children.clone();
+                for ci in children {
+                    stack.push(ci);
+                }
+            }
+        }
 
         let q = self.search.clone();
         self.update_search(&q);
@@ -372,24 +390,29 @@ impl RadialApp {
         for (idx, node) in self.nodes.iter().enumerate() {
             if !self.is_visible(idx) { continue; }
             let ns = self.world_to_screen(node.x, node.y, center);
+            let lc = node.lineage_color;
             for &ci in &node.children {
                 if !self.is_visible(ci) { continue; }
                 let child = &self.nodes[ci];
                 let cs = self.world_to_screen(child.x, child.y, center);
-                let alpha = if node.children.len() > 12 { 60u8 } else { 130u8 };
+                // Alpha: dimmer when the parent has many children to reduce clutter.
+                let alpha = if node.children.len() > 12 { 55u8 } else { 120u8 };
                 painter.line_segment(
                     [ns, cs],
-                    Stroke::new(0.7, Color32::from_rgba_premultiplied(80, 105, 140, alpha)),
+                    Stroke::new(0.8, Color32::from_rgba_premultiplied(
+                        lc.r(), lc.g(), lc.b(), alpha,
+                    )),
                 );
             }
         }
         for &ri in &self.root_children {
             if !self.is_visible(ri) { continue; }
             let node = &self.nodes[ri];
-            let ns = self.world_to_screen(node.x, node.y, center);
+            let ns  = self.world_to_screen(node.x, node.y, center);
+            let lc  = node.lineage_color;
             painter.line_segment(
                 [root_screen, ns],
-                Stroke::new(0.8, Color32::from_rgba_premultiplied(80, 100, 130, 100)),
+                Stroke::new(0.9, Color32::from_rgba_premultiplied(lc.r(), lc.g(), lc.b(), 100)),
             );
         }
 
@@ -1054,12 +1077,40 @@ impl eframe::App for RadialApp {
 
 // ─── main ─────────────────────────────────────────────────────────────────────
 
+/// Map a PID to a visually distinct HSV colour.
+/// Uses the golden-ratio hashing trick so nearby PIDs get very different hues.
+fn pid_to_hue_color(pid: u32) -> Color32 {
+    let hue = (pid as f32 * 0.618_034) % 1.0;
+    hsv_to_rgb(hue, 0.72, 0.90)
+}
+
+fn hsv_to_rgb(h: f32, s: f32, v: f32) -> Color32 {
+    let h6 = (h * 6.0).rem_euclid(6.0);
+    let c  = v * s;
+    let x  = c * (1.0 - (h6 % 2.0 - 1.0).abs());
+    let m  = v - c;
+    let (r, g, b) = match h6 as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    Color32::from_rgb(
+        ((r + m) * 255.0) as u8,
+        ((g + m) * 255.0) as u8,
+        ((b + m) * 255.0) as u8,
+    )
+}
+
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Radial Process Tree")
             .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([800.0, 600.0]),
+            .with_min_inner_size([800.0, 600.0])
+            .with_fullscreen(true),
         ..Default::default()
     };
 
