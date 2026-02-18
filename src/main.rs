@@ -476,10 +476,10 @@ impl RadialApp {
         // Show a label for:
         //   1. The selected node (always, highest priority)
         //   2. The hovered node  (always)
-        //   3. Any visible node with >= LABEL_MIN_CHILDREN direct children –
-        //      these are natural "landmark" nodes (services.exe, brave.exe …)
-        //      that are well-spaced and help the user orient in the tree.
-        const LABEL_MIN_CHILDREN: usize = 5;
+        //   3. Any visible node with >= 1 direct children (non-leaf)
+        //   4. Any visible node that is the ONLY child of its parent –
+        //      covers the leaf end of a 1-to-1 chain so both parent and
+        //      child are labelled.
 
         let font_size = (10.5 * self.zoom).clamp(8.5, 14.5);
         let pad    = 3.5_f32;
@@ -496,10 +496,29 @@ impl RadialApp {
                 if seen.insert(i) { to_label.push(i); }
             }
         }
-        // Priority 3: landmark nodes (many children)
+        // Build a pid→idx map once for the parent-lookup below.
+        let pid_to_idx: HashMap<u32, usize> = self.nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, n)| n.info.as_ref().map(|inf| (inf.pid, i)))
+            .collect();
+
+        // Priority 3 & 4: non-leaf nodes + sole children of 1-child parents.
         for idx in 0..self.nodes.len() {
             if !self.is_visible(idx) { continue; }
-            if self.nodes[idx].children.len() >= LABEL_MIN_CHILDREN && seen.insert(idx) {
+            let node = &self.nodes[idx];
+
+            // Rule 3: has at least one child
+            let non_leaf = !node.children.is_empty();
+
+            // Rule 4: this node is the sole child of its parent
+            let sole_child = node.info.as_ref()
+                .and_then(|i| i.parent_pid)
+                .and_then(|pp| pid_to_idx.get(&pp))
+                .map(|&pi| self.nodes[pi].children.len() == 1)
+                .unwrap_or(false);
+
+            if (non_leaf || sole_child) && seen.insert(idx) {
                 to_label.push(idx);
             }
         }
