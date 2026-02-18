@@ -484,7 +484,7 @@ impl RadialApp {
         let font_size = (10.5 * self.zoom).clamp(8.5, 14.5);
         let pad    = 3.5_f32;
         let line_h = font_size * 1.25;
-        let char_w = font_size * 0.60;
+
 
         // Collect indices to label, deduplicating and keeping priority order.
         let mut to_label: Vec<usize> = Vec::new();
@@ -528,6 +528,8 @@ impl RadialApp {
             }
         }
 
+        let mut placed_rects: Vec<egui::Rect> = Vec::new();
+
         for idx in to_label {
             if !self.is_visible(idx) { continue; }
 
@@ -541,19 +543,54 @@ impl RadialApp {
             let is_hover     = self.hover    == Some(idx);
             let is_prominent = is_selected || is_hover;
 
-            let node_r    = if is_prominent { NODE_RADIUS * 1.6 } else { NODE_RADIUS };
+            let node_r  = if is_prominent { NODE_RADIUS * 1.6 } else { NODE_RADIUS };
+            let pid_fs  = (font_size * 0.88).max(7.5);
+
             let name_line = info.name.as_str();
             let pid_line  = format!("PID {}", info.pid);
 
-            let text_w = name_line.len().max(pid_line.len()) as f32 * char_w;
+            // Measure exact text widths using the font layout engine so the
+            // background rect is never too narrow.
+            let name_w = ui.fonts(|f| {
+                f.layout_no_wrap(
+                    name_line.to_string(),
+                    FontId::monospace(font_size),
+                    Color32::WHITE,
+                ).rect.width()
+            });
+            let pid_w = ui.fonts(|f| {
+                f.layout_no_wrap(
+                    pid_line.clone(),
+                    FontId::monospace(pid_fs),
+                    Color32::WHITE,
+                ).rect.width()
+            });
+            let text_w = name_w.max(pid_w);
             let text_h = line_h * 2.0;
 
-            let lx = screen.x + node_r + 5.0;
+            // Radial placement: put the label on the outward-facing side of
+            // the node so labels on opposite sides of the tree don't collide.
+            let on_right = node.x >= 0.0; // world-space: right half of tree
+            let (lx, anchor) = if on_right {
+                (screen.x + node_r + 5.0, egui::Align2::LEFT_TOP)
+            } else {
+                (screen.x - node_r - 5.0 - text_w, egui::Align2::LEFT_TOP)
+            };
             let ly = screen.y - text_h * 0.5;
+
             let label_rect = egui::Rect::from_min_size(
                 Pos2::new(lx - pad, ly - pad),
                 Vec2::new(text_w + pad * 2.0, text_h + pad * 2.0),
             );
+
+            // Collision check: skip non-prominent labels that overlap an
+            // already-placed label rect.
+            if !is_prominent {
+                if placed_rects.iter().any(|r| r.intersects(label_rect)) {
+                    continue;
+                }
+            }
+            placed_rects.push(label_rect);
 
             let border_alpha: u8 = if is_prominent { 200 } else { 100 };
             let bg_alpha:     u8 = if is_prominent { 235 } else { 200 };
@@ -568,7 +605,7 @@ impl RadialApp {
                     border_alpha,
                 )));
 
-            // Name line – white for selected, node colour for landmarks, light blue for hover.
+            // Name line.
             let name_col = if is_selected {
                 Color32::WHITE
             } else if is_hover {
@@ -576,13 +613,12 @@ impl RadialApp {
             } else {
                 depth_color(node.depth)
             };
-            painter.text(Pos2::new(lx, ly), egui::Align2::LEFT_TOP,
+            painter.text(Pos2::new(lx, ly), anchor,
                 name_line, FontId::monospace(font_size), name_col);
 
             // PID line (dimmer, slightly smaller).
-            let pid_fs  = (font_size * 0.88).max(7.5);
             let pid_col = Color32::from_rgba_premultiplied(160, 175, 200, 200);
-            painter.text(Pos2::new(lx, ly + line_h), egui::Align2::LEFT_TOP,
+            painter.text(Pos2::new(lx, ly + line_h), anchor,
                 &pid_line, FontId::monospace(pid_fs), pid_col);
         }
 
