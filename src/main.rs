@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, Color32, FontId, Pos2, Stroke, Vec2};
 use sysinfo::{Pid, Process, System};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 // ─── constants ───────────────────────────────────────────────────────────────
@@ -65,6 +65,7 @@ struct RadialApp {
     last_update: Instant,
     search: String,
     matched: Vec<usize>,
+    visible: HashSet<usize>, // empty = show all; non-empty = filter active
 }
 
 impl Default for RadialApp {
@@ -82,6 +83,7 @@ impl Default for RadialApp {
             last_update: Instant::now() - Duration::from_secs(UPDATE_INTERVAL_SECS + 1),
             search: String::new(),
             matched: Vec::new(),
+            visible: HashSet::new(),
         };
         app.refresh();
         app
@@ -240,24 +242,62 @@ impl RadialApp {
 
     fn update_search(&mut self, q: &str) {
         self.search = q.to_lowercase();
-        self.matched = if self.search.is_empty() {
-            Vec::new()
-        } else {
-            self.nodes
-                .iter()
-                .enumerate()
-                .filter(|(_, n)| {
-                    n.info
-                        .as_ref()
-                        .map(|i| {
-                            i.name.to_lowercase().contains(&self.search)
-                                || i.pid.to_string().contains(&self.search)
-                        })
-                        .unwrap_or(false)
-                })
-                .map(|(idx, _)| idx)
-                .collect()
-        };
+
+        if self.search.is_empty() {
+            self.matched = Vec::new();
+            self.visible = HashSet::new();
+            return;
+        }
+
+        // direct matches
+        self.matched = self.nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| {
+                n.info.as_ref().map(|i| {
+                    i.name.to_lowercase().contains(&self.search)
+                        || i.pid.to_string().contains(&self.search)
+                }).unwrap_or(false)
+            })
+            .map(|(idx, _)| idx)
+            .collect();
+
+        // pid → index map for ancestor walk
+        let pid_to_idx: HashMap<u32, usize> = self.nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, n)| n.info.as_ref().map(|inf| (inf.pid, i)))
+            .collect();
+
+        let mut visible: HashSet<usize> = HashSet::new();
+
+        for &m in &self.matched {
+            // ── ancestors (walk up to root) ──────────────────────────────────
+            let mut cur = m;
+            for _ in 0..1024 {
+                visible.insert(cur);
+                let ppid = self.nodes[cur].info.as_ref().and_then(|i| i.parent_pid);
+                match ppid.and_then(|pp| pid_to_idx.get(&pp)) {
+                    Some(&pi) if pi != cur => cur = pi,
+                    _ => break,
+                }
+            }
+
+            // ── descendants (BFS down) ────────────────────────────────────────
+            let mut stack = vec![m];
+            while let Some(idx) = stack.pop() {
+                visible.insert(idx);
+                for &ci in &self.nodes[idx].children {
+                    stack.push(ci);
+                }
+            }
+        }
+
+        self.visible = visible;
+    }
+
+    fn is_visible(&self, idx: usize) -> bool {
+        self.visible.is_empty() || self.visible.contains(&idx)
     }
 
     // ── hit test ──────────────────────────────────────────────────────────────
@@ -267,6 +307,7 @@ impl RadialApp {
         let world = self.screen_to_world(screen_pos, center);
         let mut best: Option<(usize, f32)> = None;
         for (idx, node) in self.nodes.iter().enumerate() {
+            if !self.is_visible(idx) { continue; }
             let dx = node.x - world.x;
             let dy = node.y - world.y;
             let dist = (dx * dx + dy * dy).sqrt();
@@ -326,12 +367,13 @@ impl RadialApp {
         }
 
         // ── edges ─────────────────────────────────────────────────────────────
-        for node in &self.nodes {
+        for (idx, node) in self.nodes.iter().enumerate() {
+            if !self.is_visible(idx) { continue; }
             let ns = self.world_to_screen(node.x, node.y, center);
             for &ci in &node.children {
+                if !self.is_visible(ci) { continue; }
                 let child = &self.nodes[ci];
                 let cs = self.world_to_screen(child.x, child.y, center);
-                // thinner/more transparent when the child ring is dense
                 let alpha = if node.children.len() > 12 { 60u8 } else { 130u8 };
                 painter.line_segment(
                     [ns, cs],
@@ -340,6 +382,7 @@ impl RadialApp {
             }
         }
         for &ri in &self.root_children {
+            if !self.is_visible(ri) { continue; }
             let node = &self.nodes[ri];
             let ns = self.world_to_screen(node.x, node.y, center);
             painter.line_segment(
@@ -350,6 +393,7 @@ impl RadialApp {
 
         // ── pass 3: nodes ─────────────────────────────────────────────────────
         for idx in 0..self.nodes.len() {
+            if !self.is_visible(idx) { continue; }
             let node = &self.nodes[idx];
             let screen = self.world_to_screen(node.x, node.y, center);
 
@@ -450,6 +494,7 @@ impl RadialApp {
             .collect();
 
         for idx in 0..self.nodes.len() {
+            if !self.is_visible(idx) { continue; }
             let screen = match screens[idx] { Some(s) => s, None => continue };
 
             let node = &self.nodes[idx];
