@@ -370,29 +370,11 @@ impl RadialApp {
                 depth_color(node.depth)
             };
 
-            // nodes with many children are drawn slightly bigger so the badge fits
-            let importance = if n_children > 0 {
-                1.0 + (n_children as f32).ln() * 0.08
+            let radius = if is_selected || is_hover {
+                NODE_RADIUS * 1.6
             } else {
-                1.0
+                NODE_RADIUS
             };
-            let base_r = NODE_RADIUS * importance;
-            let radius_unclamped = if is_selected || is_hover {
-                (base_r * 1.6 * self.zoom.sqrt()).clamp(3.0, 22.0)
-            } else {
-                (base_r * self.zoom.sqrt()).clamp(2.0, 18.0)
-            };
-
-            // Clamp radius so the drawn circle never physically overlaps its
-            // angular neighbours.  The arc a node occupies on its ring is:
-            //   arc_screen = ring_radius_world * zoom * angle_span
-            // Two adjacent nodes each contribute radius on each side, so the
-            // maximum safe radius is arc_screen * 0.44 (leaving ~12% gap).
-            let angle_span = node.angle_end - node.angle_start;
-            let ring_r_world = (node.depth as f32 + 1.0) * self.radius_step;
-            let arc_screen = ring_r_world * self.zoom * angle_span;
-            let max_r_packing = (arc_screen * 0.44).max(2.0);
-            let radius = radius_unclamped.min(max_r_packing);
 
             // glow / halo
             if is_selected || is_matched {
@@ -416,15 +398,11 @@ impl RadialApp {
             );
 
             // ── child-count badge ─────────────────────────────────────────────
-            // Show a small badge only when there are enough children to be
-            // confusing AND the node is reasonably visible on screen.
-            let badge_threshold = 3;
-            if n_children >= badge_threshold && radius >= 4.0 {
+            if n_children >= 3 {
                 let badge_text = format!("×{}", n_children);
-                let badge_fs   = (8.5 * self.zoom).clamp(7.0, 12.0);
-                // badge background pill
-                let bx = screen.x + radius * 0.6;
-                let by = screen.y - radius * 0.9;
+                let badge_fs  = (8.5 * self.zoom).clamp(7.0, 12.0);
+                let bx = screen.x + NODE_RADIUS * 0.6;
+                let by = screen.y - NODE_RADIUS * 0.9;
                 let badge_col = depth_color(node.depth);
                 let pill_bg = Color32::from_rgba_premultiplied(
                     (badge_col.r() / 2).saturating_add(20),
@@ -432,8 +410,7 @@ impl RadialApp {
                     (badge_col.b() / 2).saturating_add(20),
                     210,
                 );
-                // measure text roughly: ~5.5 px per char at size 9
-                let tw = badge_fs * 0.55 * badge_text.len() as f32;
+                let tw  = badge_fs * 0.55 * badge_text.len() as f32;
                 let pad = 2.5;
                 let pill = egui::Rect::from_center_size(
                     Pos2::new(bx + tw / 2.0 + pad, by),
@@ -485,15 +462,8 @@ impl RadialApp {
 
             let info = match &node.info { Some(i) => i, None => continue };
 
-            // Node screen radius (mirrors the node-draw pass).
-            let n_ch   = node.children.len();
-            let imp    = if n_ch > 0 { 1.0 + (n_ch as f32).ln() * 0.08 } else { 1.0 };
-            let base_r = NODE_RADIUS * imp;
-            let node_r = if forced {
-                (base_r * 1.6 * self.zoom.sqrt()).clamp(3.0, 22.0)
-            } else {
-                (base_r * self.zoom.sqrt()).clamp(2.0, 18.0)
-            };
+            // Use the same fixed radius as the node-draw pass.
+            let node_r = if forced { NODE_RADIUS * 1.6 } else { NODE_RADIUS };
 
             let name_line = info.name.as_str();
             let pid_line  = format!("PID {}", info.pid);
