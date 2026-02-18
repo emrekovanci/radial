@@ -44,6 +44,8 @@ struct TreeNode {
     children: Vec<usize>,
     depth: usize,
     subtree_size: usize,
+    angle_start: f32,
+    angle_end: f32,
     x: f32,
     y: f32,
 }
@@ -177,6 +179,8 @@ impl RadialApp {
         let angle = (angle_start + angle_end) / 2.0;
         let r = (depth as f32 + 1.0) * RADIUS_STEP;
         nodes[idx].depth = depth;
+        nodes[idx].angle_start = angle_start;
+        nodes[idx].angle_end = angle_end;
         nodes[idx].x = r * angle.cos();
         nodes[idx].y = r * angle.sin();
 
@@ -270,7 +274,8 @@ impl RadialApp {
 
         let root_screen = self.world_to_screen(0.0, 0.0, center);
 
-        for depth in 1..=12 {
+        // guide rings
+        for depth in 1..=16 {
             let r = depth as f32 * RADIUS_STEP * self.zoom;
             painter.circle_stroke(
                 root_screen,
@@ -290,19 +295,61 @@ impl RadialApp {
             return;
         }
 
-        // edges
+        // ── pass 1: sector backgrounds ────────────────────────────────────────
+        // For every node with 2+ children draw a filled annular sector so the
+        // whole child group is visually bounded.
+        for idx in 0..self.nodes.len() {
+            let node = &self.nodes[idx];
+            let n_children = node.children.len();
+            if n_children < 2 { continue; }
+
+            let span = node.angle_end - node.angle_start;
+            if span < 0.001 { continue; }
+
+            // inner / outer radii of the sector ring in screen space
+            let r_inner = ((node.depth as f32 + 1.0) * RADIUS_STEP + RADIUS_STEP * 0.35)
+                * self.zoom;
+            let r_outer = ((node.depth as f32 + 2.0) * RADIUS_STEP - RADIUS_STEP * 0.1)
+                * self.zoom;
+            if r_outer <= r_inner { continue; }
+
+            // alpha scales with child count: more children → more visible
+            let alpha = (12.0 + (n_children as f32).ln() * 6.0).clamp(12.0, 45.0) as u8;
+            let c = depth_color(node.depth);
+            let fill = Color32::from_rgba_premultiplied(
+                (c.r() as f32 * 0.6) as u8,
+                (c.g() as f32 * 0.6) as u8,
+                (c.b() as f32 * 0.6) as u8,
+                alpha,
+            );
+            // border of the sector: slightly more opaque
+            let border = Color32::from_rgba_premultiplied(c.r(), c.g(), c.b(), alpha + 20);
+
+            painter.add(annular_sector(
+                root_screen,
+                r_inner,
+                r_outer,
+                node.angle_start,
+                node.angle_end,
+                fill,
+                border,
+            ));
+        }
+
+        // ── pass 2: edges ─────────────────────────────────────────────────────
         for node in &self.nodes {
             let ns = self.world_to_screen(node.x, node.y, center);
             for &ci in &node.children {
                 let child = &self.nodes[ci];
                 let cs = self.world_to_screen(child.x, child.y, center);
+                // thinner/more transparent when the child ring is dense
+                let alpha = if node.children.len() > 12 { 60u8 } else { 130u8 };
                 painter.line_segment(
                     [ns, cs],
-                    Stroke::new(0.8, Color32::from_rgba_premultiplied(80, 100, 130, 140)),
+                    Stroke::new(0.7, Color32::from_rgba_premultiplied(80, 105, 140, alpha)),
                 );
             }
         }
-
         for &ri in &self.root_children {
             let node = &self.nodes[ri];
             let ns = self.world_to_screen(node.x, node.y, center);
@@ -312,18 +359,19 @@ impl RadialApp {
             );
         }
 
-        // nodes
+        // ── pass 3: nodes ─────────────────────────────────────────────────────
         for idx in 0..self.nodes.len() {
             let node = &self.nodes[idx];
             let screen = self.world_to_screen(node.x, node.y, center);
 
-            if !rect.expand(NODE_RADIUS * 2.0).contains(screen) {
+            if !rect.expand(NODE_RADIUS * 4.0).contains(screen) {
                 continue;
             }
 
             let is_selected = self.selected == Some(idx);
             let is_hover    = self.hover    == Some(idx);
             let is_matched  = self.matched.contains(&idx);
+            let n_children  = node.children.len();
 
             let base_color = if is_selected {
                 Color32::WHITE
@@ -333,21 +381,29 @@ impl RadialApp {
                 depth_color(node.depth)
             };
 
-            let radius = if is_selected || is_hover {
-                (NODE_RADIUS * 1.6 * self.zoom.sqrt()).clamp(2.0, 20.0)
+            // nodes with many children are drawn slightly bigger so the badge fits
+            let importance = if n_children > 0 {
+                1.0 + (n_children as f32).ln() * 0.08
             } else {
-                (NODE_RADIUS * self.zoom.sqrt()).clamp(2.0, 20.0)
+                1.0
+            };
+            let base_r = NODE_RADIUS * importance;
+            let radius = if is_selected || is_hover {
+                (base_r * 1.6 * self.zoom.sqrt()).clamp(3.0, 22.0)
+            } else {
+                (base_r * self.zoom.sqrt()).clamp(2.0, 18.0)
             };
 
+            // glow / halo
             if is_selected || is_matched {
                 painter.circle_filled(
                     screen,
-                    radius + 4.0,
+                    radius + 5.0,
                     Color32::from_rgba_premultiplied(
                         base_color.r(),
                         base_color.g(),
                         base_color.b(),
-                        40,
+                        35,
                     ),
                 );
             }
@@ -359,14 +415,55 @@ impl RadialApp {
                 Stroke::new(1.0, Color32::from_rgba_premultiplied(255, 255, 255, 80)),
             );
 
+            // ── child-count badge ─────────────────────────────────────────────
+            // Show a small badge only when there are enough children to be
+            // confusing AND the node is reasonably visible on screen.
+            let badge_threshold = 3;
+            if n_children >= badge_threshold && radius >= 4.0 {
+                let badge_text = format!("×{}", n_children);
+                let badge_fs   = (8.5 * self.zoom).clamp(7.0, 12.0);
+                // badge background pill
+                let bx = screen.x + radius * 0.6;
+                let by = screen.y - radius * 0.9;
+                let badge_col = depth_color(node.depth);
+                let pill_bg = Color32::from_rgba_premultiplied(
+                    (badge_col.r() / 2).saturating_add(20),
+                    (badge_col.g() / 2).saturating_add(20),
+                    (badge_col.b() / 2).saturating_add(20),
+                    210,
+                );
+                // measure text roughly: ~5.5 px per char at size 9
+                let tw = badge_fs * 0.55 * badge_text.len() as f32;
+                let pad = 2.5;
+                let pill = egui::Rect::from_center_size(
+                    Pos2::new(bx + tw / 2.0 + pad, by),
+                    Vec2::new(tw + pad * 2.0, badge_fs + 2.0),
+                );
+                painter.rect_filled(pill, badge_fs * 0.4, pill_bg);
+                painter.text(
+                    Pos2::new(bx + pad, by - badge_fs * 0.5),
+                    egui::Align2::LEFT_TOP,
+                    &badge_text,
+                    FontId::proportional(badge_fs),
+                    Color32::WHITE,
+                );
+            }
+
+            // ── label ─────────────────────────────────────────────────────────
             if self.zoom > 0.8 || is_selected || is_hover {
                 if let Some(info) = &node.info {
-                    let label = format!("{}\n({})", info.name, info.pid);
+                    // when zoomed out only show name, zoomed in also show pid
+                    let label = if is_selected || is_hover || self.zoom > 1.2 {
+                        format!("{}\n({})", info.name, info.pid)
+                    } else {
+                        info.name.clone()
+                    };
                     let font_size = (10.0 * self.zoom).clamp(8.0, 14.0);
                     let text_pos = Pos2 {
-                        x: screen.x + radius + 2.0,
+                        x: screen.x + radius + 3.0,
                         y: screen.y - font_size / 2.0,
                     };
+                    // drop shadow
                     painter.text(
                         Pos2 { x: text_pos.x + 1.0, y: text_pos.y + 1.0 },
                         egui::Align2::LEFT_TOP,
@@ -389,7 +486,7 @@ impl RadialApp {
             }
         }
 
-        // virtual root
+        // ── virtual root ──────────────────────────────────────────────────────
         painter.circle_filled(root_screen, 8.0, Color32::from_rgb(200, 200, 255));
         painter.circle_stroke(root_screen, 8.0, Stroke::new(1.5, Color32::WHITE));
         painter.text(
@@ -400,6 +497,49 @@ impl RadialApp {
             Color32::from_rgb(200, 200, 255),
         );
     }
+}
+
+// ─── drawing helpers ──────────────────────────────────────────────────────────
+
+/// Build a filled annular sector (donut slice) as an egui Shape.
+/// `center` is in screen space; radii are in screen pixels.
+fn annular_sector(
+    center: Pos2,
+    r_inner: f32,
+    r_outer: f32,
+    a0: f32,
+    a1: f32,
+    fill: Color32,
+    stroke_color: Color32,
+) -> egui::Shape {
+    let span = a1 - a0;
+    // enough segments for a smooth arc; at least 2
+    let segs = ((span.abs() / std::f32::consts::TAU * 72.0) as usize).max(2);
+    let mut pts: Vec<Pos2> = Vec::with_capacity(segs * 2 + 4);
+
+    // outer arc (a0 → a1)
+    for i in 0..=segs {
+        let a = a0 + span * i as f32 / segs as f32;
+        pts.push(Pos2::new(
+            center.x + r_outer * a.cos(),
+            center.y + r_outer * a.sin(),
+        ));
+    }
+    // inner arc (a1 → a0, reversed)
+    for i in (0..=segs).rev() {
+        let a = a0 + span * i as f32 / segs as f32;
+        pts.push(Pos2::new(
+            center.x + r_inner * a.cos(),
+            center.y + r_inner * a.sin(),
+        ));
+    }
+
+    egui::Shape::Path(egui::epaint::PathShape {
+        points: pts,
+        closed: true,
+        fill,
+        stroke: Stroke::new(0.6, stroke_color),
+    })
 }
 
 // ─── helper ───────────────────────────────────────────────────────────────────
