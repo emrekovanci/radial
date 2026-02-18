@@ -472,21 +472,39 @@ impl RadialApp {
 
         }
 
-        // ── label pass (hover / selected only) ────────────────────────────────
-        // Labels are shown exclusively for the hovered and selected nodes.
-        // This is 100% consistent at every zoom level: no random
-        // show/hide based on neighbours or iteration order.
+        // ── label pass ────────────────────────────────────────────────────────
+        // Show a label for:
+        //   1. The selected node (always, highest priority)
+        //   2. The hovered node  (always)
+        //   3. Any visible node with >= LABEL_MIN_CHILDREN direct children –
+        //      these are natural "landmark" nodes (services.exe, brave.exe …)
+        //      that are well-spaced and help the user orient in the tree.
+        const LABEL_MIN_CHILDREN: usize = 5;
+
         let font_size = (10.5 * self.zoom).clamp(8.5, 14.5);
-        let pad  = 3.5_f32;
+        let pad    = 3.5_f32;
         let line_h = font_size * 1.25;
         let char_w = font_size * 0.60;
 
-        let label_candidates: [Option<usize>; 2] = [self.selected, self.hover];
-        let mut drawn_label: Option<usize> = None; // avoid drawing same node twice
+        // Collect indices to label, deduplicating and keeping priority order.
+        let mut to_label: Vec<usize> = Vec::new();
+        let mut seen: HashSet<usize> = HashSet::new();
 
-        for maybe_idx in label_candidates.iter() {
-            let idx = match maybe_idx { Some(i) => *i, None => continue };
-            if drawn_label == Some(idx) { continue; }
+        // Priority 1 & 2: selected, hovered
+        for maybe in [self.selected, self.hover] {
+            if let Some(i) = maybe {
+                if seen.insert(i) { to_label.push(i); }
+            }
+        }
+        // Priority 3: landmark nodes (many children)
+        for idx in 0..self.nodes.len() {
+            if !self.is_visible(idx) { continue; }
+            if self.nodes[idx].children.len() >= LABEL_MIN_CHILDREN && seen.insert(idx) {
+                to_label.push(idx);
+            }
+        }
+
+        for idx in to_label {
             if !self.is_visible(idx) { continue; }
 
             let node   = &self.nodes[idx];
@@ -495,8 +513,11 @@ impl RadialApp {
 
             let info = match &node.info { Some(i) => i, None => continue };
 
-            let is_selected = self.selected == Some(idx);
-            let node_r  = NODE_RADIUS * 1.6;
+            let is_selected  = self.selected == Some(idx);
+            let is_hover     = self.hover    == Some(idx);
+            let is_prominent = is_selected || is_hover;
+
+            let node_r    = if is_prominent { NODE_RADIUS * 1.6 } else { NODE_RADIUS };
             let name_line = info.name.as_str();
             let pid_line  = format!("PID {}", info.pid);
 
@@ -510,52 +531,35 @@ impl RadialApp {
                 Vec2::new(text_w + pad * 2.0, text_h + pad * 2.0),
             );
 
-            // Solid background.
-            painter.rect_filled(
-                label_rect,
-                3.5,
-                Color32::from_rgba_premultiplied(6, 8, 20, 230),
-            );
-            painter.rect_stroke(
-                label_rect,
-                3.5,
-                Stroke::new(
-                    0.8,
-                    Color32::from_rgba_premultiplied(
-                        depth_color(node.depth).r(),
-                        depth_color(node.depth).g(),
-                        depth_color(node.depth).b(),
-                        180,
-                    ),
-                ),
-            );
+            let border_alpha: u8 = if is_prominent { 200 } else { 100 };
+            let bg_alpha:     u8 = if is_prominent { 235 } else { 200 };
 
-            // Name line.
+            painter.rect_filled(label_rect, 3.5,
+                Color32::from_rgba_premultiplied(6, 8, 20, bg_alpha));
+            painter.rect_stroke(label_rect, 3.5,
+                Stroke::new(0.8, Color32::from_rgba_premultiplied(
+                    depth_color(node.depth).r(),
+                    depth_color(node.depth).g(),
+                    depth_color(node.depth).b(),
+                    border_alpha,
+                )));
+
+            // Name line – white for selected, node colour for landmarks, light blue for hover.
             let name_col = if is_selected {
                 Color32::WHITE
-            } else {
+            } else if is_hover {
                 Color32::from_rgb(230, 240, 255)
+            } else {
+                depth_color(node.depth)
             };
-            painter.text(
-                Pos2::new(lx, ly),
-                egui::Align2::LEFT_TOP,
-                name_line,
-                FontId::monospace(font_size),
-                name_col,
-            );
+            painter.text(Pos2::new(lx, ly), egui::Align2::LEFT_TOP,
+                name_line, FontId::monospace(font_size), name_col);
 
             // PID line (dimmer, slightly smaller).
             let pid_fs  = (font_size * 0.88).max(7.5);
             let pid_col = Color32::from_rgba_premultiplied(160, 175, 200, 200);
-            painter.text(
-                Pos2::new(lx, ly + line_h),
-                egui::Align2::LEFT_TOP,
-                &pid_line,
-                FontId::monospace(pid_fs),
-                pid_col,
-            );
-
-            drawn_label = Some(idx);
+            painter.text(Pos2::new(lx, ly + line_h), egui::Align2::LEFT_TOP,
+                &pid_line, FontId::monospace(pid_fs), pid_col);
         }
 
         // ── virtual root ──────────────────────────────────────────────────────
