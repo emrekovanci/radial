@@ -62,6 +62,7 @@ struct RadialApp {
     radius_step: f32,
 
     sys: System,
+    start_time: Instant,
     last_update: Instant,
     search: String,
     matched: Vec<usize>,
@@ -80,6 +81,7 @@ impl Default for RadialApp {
             radius_step: 90.0,
 
             sys: System::new_all(),
+            start_time: Instant::now(),
             last_update: Instant::now() - Duration::from_secs(UPDATE_INTERVAL_SECS + 1),
             search: String::new(),
             matched: Vec::new(),
@@ -338,7 +340,7 @@ impl RadialApp {
 
     // ── draw ──────────────────────────────────────────────────────────────────
 
-    fn draw(&mut self, ui: &mut egui::Ui, center: Pos2, rect: egui::Rect) {
+    fn draw(&mut self, ui: &mut egui::Ui, center: Pos2, rect: egui::Rect, t: f32) {
         let painter = ui.painter();
 
         painter.rect_filled(rect, 0.0, Color32::from_rgb(10, 12, 20));
@@ -405,6 +407,10 @@ impl RadialApp {
             let is_hover    = self.hover    == Some(idx);
             let is_matched  = self.matched.contains(&idx);
             let n_children  = node.children.len();
+            let cpu         = node.info.as_ref().map(|i| i.cpu).unwrap_or(0.0);
+
+            // Per-node phase offset so nodes don't all pulse in sync.
+            let phase = idx as f32 * 0.37; // irrational step → nice spread
 
             let base_color = if is_selected {
                 Color32::WHITE
@@ -414,22 +420,37 @@ impl RadialApp {
                 depth_color(node.depth)
             };
 
-            let radius = if is_selected || is_hover {
-                NODE_RADIUS * 1.6
+            // Animated radius ---------------------------------------------------
+            let base_r = if is_selected {
+                // Pulsing grow/shrink on selected node
+                let pulse = (t * 2.2).sin() * 0.5 + 0.5; // 0..1
+                NODE_RADIUS * 1.6 + pulse * 2.5
+            } else if is_hover {
+                // Gentle continuous breathe on hover
+                let pulse = (t * 1.8 + phase).sin() * 0.5 + 0.5;
+                NODE_RADIUS * 1.6 + pulse * 1.5
             } else {
                 NODE_RADIUS
             };
+            let radius = base_r;
 
-            // glow / halo
-            if is_selected || is_matched {
+            // Selected: outer pulsing glow rings --------------------------------
+            if is_selected {
+                let pulse  = (t * 2.2).sin() * 0.5 + 0.5;
+                let pulse2 = (t * 2.2 + 1.0).sin() * 0.5 + 0.5;
                 painter.circle_filled(
-                    screen,
-                    radius + 5.0,
+                    screen, radius + 10.0 + pulse * 4.0,
+                    Color32::from_rgba_premultiplied(255, 255, 255, (10.0 + pulse * 20.0) as u8),
+                );
+                painter.circle_filled(
+                    screen, radius + 5.0 + pulse2 * 2.0,
+                    Color32::from_rgba_premultiplied(255, 255, 255, (20.0 + pulse2 * 25.0) as u8),
+                );
+            } else if is_matched {
+                painter.circle_filled(
+                    screen, radius + 5.0,
                     Color32::from_rgba_premultiplied(
-                        base_color.r(),
-                        base_color.g(),
-                        base_color.b(),
-                        35,
+                        base_color.r(), base_color.g(), base_color.b(), 35,
                     ),
                 );
             }
@@ -440,6 +461,19 @@ impl RadialApp {
                 radius,
                 Stroke::new(1.0, Color32::from_rgba_premultiplied(255, 255, 255, 80)),
             );
+
+            // CPU heat ring – pulses faster with higher CPU --------------------
+            if cpu > 5.0 {
+                let speed  = 2.5 + cpu / 25.0;          // faster at high CPU
+                let pulse  = (t * speed + phase).sin() * 0.5 + 0.5;
+                let base_a = (cpu / 100.0 * 150.0 + 30.0) as u8;
+                let alpha  = ((base_a as f32) * (0.4 + 0.6 * pulse)) as u8;
+                let ring_r = radius + 2.5 + pulse * 2.0;
+                painter.circle_stroke(
+                    screen, ring_r,
+                    Stroke::new(1.4, Color32::from_rgba_premultiplied(255, 65, 30, alpha)),
+                );
+            }
 
             // ── child-count badge ─────────────────────────────────────────────
             if n_children >= 3 {
@@ -623,6 +657,26 @@ impl RadialApp {
         }
 
         // ── virtual root ──────────────────────────────────────────────────────
+        // Orbiting dots — "heartbeat" of the system
+        {
+            const N_DOTS: usize = 6;
+            let orbit_r = 14.0;
+            for i in 0..N_DOTS {
+                let a     = t * 0.7 + i as f32 * (std::f32::consts::TAU / N_DOTS as f32);
+                let dot   = Pos2::new(root_screen.x + orbit_r * a.cos(),
+                                      root_screen.y + orbit_r * a.sin());
+                // each dot fades in/out with its own phase
+                let alpha = ((a * 1.3).sin() * 0.5 + 0.5) * 180.0 + 50.0;
+                painter.circle_filled(dot, 2.2,
+                    Color32::from_rgba_premultiplied(200, 200, 255, alpha as u8));
+            }
+        }
+        // Pulsing outer ring on the root node
+        {
+            let pulse = (t * 1.5).sin() * 0.5 + 0.5;
+            painter.circle_stroke(root_screen, 9.0 + pulse * 4.0,
+                Stroke::new(0.8, Color32::from_rgba_premultiplied(180, 190, 255, (40.0 + pulse * 60.0) as u8)));
+        }
         painter.circle_filled(root_screen, 8.0, Color32::from_rgb(200, 200, 255));
         painter.circle_stroke(root_screen, 8.0, Stroke::new(1.5, Color32::WHITE));
         painter.text(
@@ -966,10 +1020,12 @@ impl eframe::App for RadialApp {
                     }
                 }
 
-                self.draw(ui, center, rect);
+                let t = self.start_time.elapsed().as_secs_f32();
+                self.draw(ui, center, rect, t);
             });
 
-        ctx.request_repaint_after(Duration::from_millis(500));
+        // Continuous repaint for smooth animation.
+        ctx.request_repaint();
     }
 }
 
