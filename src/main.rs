@@ -296,34 +296,40 @@ impl RadialApp {
         }
 
         // ── pass 1: sector backgrounds ────────────────────────────────────────
-        // For every node with 2+ children draw a filled annular sector so the
-        // whole child group is visually bounded.
+        // Only draw for genuinely dense clusters:
+        //   • depth >= 2  (shallow rings cover huge arcs and create color soup)
+        //   • 6+ children (single-digit children don't need grouping help)
+        //   • arc span < 100°  (wide sectors are background noise, not helpers)
+        const MIN_CHILDREN_FOR_SECTOR: usize = 6;
+        const MAX_SECTOR_SPAN: f32 = std::f32::consts::TAU / 3.6; // ~100°
+
         for idx in 0..self.nodes.len() {
             let node = &self.nodes[idx];
             let n_children = node.children.len();
-            if n_children < 2 { continue; }
+
+            if node.depth < 2 { continue; }
+            if n_children < MIN_CHILDREN_FOR_SECTOR { continue; }
 
             let span = node.angle_end - node.angle_start;
-            if span < 0.001 { continue; }
+            if span < 0.01 || span > MAX_SECTOR_SPAN { continue; }
 
-            // inner / outer radii of the sector ring in screen space
-            let r_inner = ((node.depth as f32 + 1.0) * RADIUS_STEP + RADIUS_STEP * 0.35)
+            // radii: the band between this node's ring and the next
+            let r_inner = ((node.depth as f32 + 1.0) * RADIUS_STEP + RADIUS_STEP * 0.38)
                 * self.zoom;
-            let r_outer = ((node.depth as f32 + 2.0) * RADIUS_STEP - RADIUS_STEP * 0.1)
+            let r_outer = ((node.depth as f32 + 2.0) * RADIUS_STEP - RADIUS_STEP * 0.12)
                 * self.zoom;
             if r_outer <= r_inner { continue; }
 
-            // alpha scales with child count: more children → more visible
-            let alpha = (12.0 + (n_children as f32).ln() * 6.0).clamp(12.0, 45.0) as u8;
+            // subtle alpha – just enough to show grouping, not to overpower
+            let alpha = (8.0 + (n_children as f32).ln() * 4.0).clamp(8.0, 28.0) as u8;
             let c = depth_color(node.depth);
             let fill = Color32::from_rgba_premultiplied(
-                (c.r() as f32 * 0.6) as u8,
-                (c.g() as f32 * 0.6) as u8,
-                (c.b() as f32 * 0.6) as u8,
+                (c.r() as f32 * 0.55) as u8,
+                (c.g() as f32 * 0.55) as u8,
+                (c.b() as f32 * 0.55) as u8,
                 alpha,
             );
-            // border of the sector: slightly more opaque
-            let border = Color32::from_rgba_premultiplied(c.r(), c.g(), c.b(), alpha + 20);
+            let border = Color32::from_rgba_premultiplied(c.r(), c.g(), c.b(), alpha + 12);
 
             painter.add(annular_sector(
                 root_screen,
