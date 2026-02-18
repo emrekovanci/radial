@@ -799,10 +799,14 @@ impl eframe::App for RadialApp {
                 ui.separator();
 
                 // global stats
+                // sysinfo reports cpu_usage() per-core (0-100 each), so the
+                // raw sum can exceed 100% on multi-core systems.  Dividing by
+                // the logical CPU count matches Windows Task Manager behaviour.
+                let num_cpus = self.sys.cpus().len().max(1) as f32;
                 let total_cpu: f32 = self.nodes.iter()
                     .filter_map(|n| n.info.as_ref())
                     .map(|i| i.cpu)
-                    .sum();
+                    .sum::<f32>() / num_cpus;
                 let total_mem: u64 = self.nodes.iter()
                     .filter_map(|n| n.info.as_ref())
                     .map(|i| i.mem_kb)
