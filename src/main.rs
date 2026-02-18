@@ -472,44 +472,31 @@ impl RadialApp {
 
         }
 
-        // ── label pass (collision-detected) ───────────────────────────────────
-        // Priority: selected first, hovered second, then shallowest depth first.
-        // A label is only drawn when it doesn't overlap an already-placed label,
-        // except for selected/hovered nodes which always get their label.
+        // ── label pass (hover / selected only) ────────────────────────────────
+        // Labels are shown exclusively for the hovered and selected nodes.
+        // This is 100% consistent at every zoom level: no random
+        // show/hide based on neighbours or iteration order.
         let font_size = (10.5 * self.zoom).clamp(8.5, 14.5);
-        let pad = 3.5_f32;
-        let char_w = font_size * 0.60;
+        let pad  = 3.5_f32;
         let line_h = font_size * 1.25;
+        let char_w = font_size * 0.60;
 
-        // Pre-compute every visible node's screen position once.
-        // This is used to check whether a label area is physically clear of
-        // other nodes – the rule is symmetric and order-independent, so every
-        // node gets the exact same treatment at the same zoom level.
-        let screens: Vec<Option<Pos2>> = (0..self.nodes.len())
-            .map(|i| {
-                let n = &self.nodes[i];
-                let s = self.world_to_screen(n.x, n.y, center);
-                if rect.expand(60.0).contains(s) { Some(s) } else { None }
-            })
-            .collect();
+        let label_candidates: [Option<usize>; 2] = [self.selected, self.hover];
+        let mut drawn_label: Option<usize> = None; // avoid drawing same node twice
 
-        for idx in 0..self.nodes.len() {
+        for maybe_idx in label_candidates.iter() {
+            let idx = match maybe_idx { Some(i) => *i, None => continue };
+            if drawn_label == Some(idx) { continue; }
             if !self.is_visible(idx) { continue; }
-            let screen = match screens[idx] { Some(s) => s, None => continue };
 
-            let node = &self.nodes[idx];
-            let is_selected = self.selected == Some(idx);
-            let is_hover    = self.hover    == Some(idx);
-            let forced      = is_selected || is_hover;
-
-            // Below this zoom ordinary labels are fully hidden.
-            if !forced && self.zoom < 0.7 { continue; }
+            let node   = &self.nodes[idx];
+            let screen = self.world_to_screen(node.x, node.y, center);
+            if !rect.expand(60.0).contains(screen) { continue; }
 
             let info = match &node.info { Some(i) => i, None => continue };
 
-            // Use the same fixed radius as the node-draw pass.
-            let node_r = if forced { NODE_RADIUS * 1.6 } else { NODE_RADIUS };
-
+            let is_selected = self.selected == Some(idx);
+            let node_r  = NODE_RADIUS * 1.6;
             let name_line = info.name.as_str();
             let pid_line  = format!("PID {}", info.pid);
 
@@ -523,34 +510,22 @@ impl RadialApp {
                 Vec2::new(text_w + pad * 2.0, text_h + pad * 2.0),
             );
 
-            // Symmetric space check: hide the label if any OTHER node's
-            // centre falls inside the label rectangle.  This is the same
-            // test for every node regardless of iteration order, so the
-            // result is fully consistent at any zoom level.
-            if !forced {
-                let crowded = screens.iter().enumerate().any(|(j, &s)| {
-                    j != idx && s.map(|p| label_rect.contains(p)).unwrap_or(false)
-                });
-                if crowded { continue; }
-            }
-
-            // Solid background for contrast.
-            let bg_alpha: u8 = if forced { 230 } else { 185 };
+            // Solid background.
             painter.rect_filled(
                 label_rect,
                 3.5,
-                Color32::from_rgba_premultiplied(6, 8, 20, bg_alpha),
+                Color32::from_rgba_premultiplied(6, 8, 20, 230),
             );
             painter.rect_stroke(
                 label_rect,
                 3.5,
                 Stroke::new(
-                    0.6,
+                    0.8,
                     Color32::from_rgba_premultiplied(
                         depth_color(node.depth).r(),
                         depth_color(node.depth).g(),
                         depth_color(node.depth).b(),
-                        if forced { 180 } else { 80 },
+                        180,
                     ),
                 ),
             );
@@ -558,10 +533,8 @@ impl RadialApp {
             // Name line.
             let name_col = if is_selected {
                 Color32::WHITE
-            } else if is_hover {
-                Color32::from_rgb(230, 240, 255)
             } else {
-                depth_color(node.depth)
+                Color32::from_rgb(230, 240, 255)
             };
             painter.text(
                 Pos2::new(lx, ly),
@@ -581,6 +554,8 @@ impl RadialApp {
                 FontId::monospace(pid_fs),
                 pid_col,
             );
+
+            drawn_label = Some(idx);
         }
 
         // ── virtual root ──────────────────────────────────────────────────────
