@@ -364,11 +364,22 @@ impl RadialApp {
                 1.0
             };
             let base_r = NODE_RADIUS * importance;
-            let radius = if is_selected || is_hover {
+            let radius_unclamped = if is_selected || is_hover {
                 (base_r * 1.6 * self.zoom.sqrt()).clamp(3.0, 22.0)
             } else {
                 (base_r * self.zoom.sqrt()).clamp(2.0, 18.0)
             };
+
+            // Clamp radius so the drawn circle never physically overlaps its
+            // angular neighbours.  The arc a node occupies on its ring is:
+            //   arc_screen = ring_radius_world * zoom * angle_span
+            // Two adjacent nodes each contribute radius on each side, so the
+            // maximum safe radius is arc_screen * 0.44 (leaving ~12% gap).
+            let angle_span = node.angle_end - node.angle_start;
+            let ring_r_world = (node.depth as f32 + 1.0) * RADIUS_STEP;
+            let arc_screen = ring_r_world * self.zoom * angle_span;
+            let max_r_packing = (arc_screen * 0.44).max(2.0);
+            let radius = radius_unclamped.min(max_r_packing);
 
             // glow / halo
             if is_selected || is_matched {
