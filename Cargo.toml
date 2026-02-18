@@ -1,0 +1,21 @@
+[package]
+name = "radial"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "radial"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.27", features = ["default"] }
+egui = "0.27"
+sysinfo = "0.30"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+
+[profile.dev]
+opt-level = 1
