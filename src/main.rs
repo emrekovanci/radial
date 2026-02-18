@@ -425,41 +425,122 @@ impl RadialApp {
                 );
             }
 
-            // ── label ─────────────────────────────────────────────────────────
-            if self.zoom > 0.8 || is_selected || is_hover {
-                if let Some(info) = &node.info {
-                    // when zoomed out only show name, zoomed in also show pid
-                    let label = if is_selected || is_hover || self.zoom > 1.2 {
-                        format!("{}\n({})", info.name, info.pid)
-                    } else {
-                        info.name.clone()
-                    };
-                    let font_size = (10.0 * self.zoom).clamp(8.0, 14.0);
-                    let text_pos = Pos2 {
-                        x: screen.x + radius + 3.0,
-                        y: screen.y - font_size / 2.0,
-                    };
-                    // drop shadow
-                    painter.text(
-                        Pos2 { x: text_pos.x + 1.0, y: text_pos.y + 1.0 },
-                        egui::Align2::LEFT_TOP,
-                        &label,
-                        FontId::monospace(font_size),
-                        Color32::from_rgba_premultiplied(0, 0, 0, 180),
-                    );
-                    painter.text(
-                        text_pos,
-                        egui::Align2::LEFT_TOP,
-                        &label,
-                        FontId::monospace(font_size),
-                        if is_selected {
-                            Color32::WHITE
-                        } else {
-                            Color32::from_rgba_premultiplied(200, 210, 230, 220)
-                        },
-                    );
+        }
+
+        // ── label pass (collision-detected) ───────────────────────────────────
+        // Priority: selected first, hovered second, then shallowest depth first.
+        // A label is only drawn when it doesn't overlap an already-placed label,
+        // except for selected/hovered nodes which always get their label.
+        let font_size = (10.5 * self.zoom).clamp(8.5, 14.5);
+        let pad = 3.5_f32;
+
+        let mut order: Vec<usize> = (0..self.nodes.len()).collect();
+        order.sort_unstable_by_key(|&i| {
+            if Some(i) == self.selected { 0usize }
+            else if Some(i) == self.hover { 1 }
+            else { 2 + self.nodes[i].depth }
+        });
+
+        let mut occupied: Vec<egui::Rect> = Vec::new();
+
+        for idx in order {
+            let node = &self.nodes[idx];
+            let screen = self.world_to_screen(node.x, node.y, center);
+            if !rect.expand(60.0).contains(screen) { continue; }
+
+            let is_selected = self.selected == Some(idx);
+            let is_hover    = self.hover    == Some(idx);
+            let forced      = is_selected || is_hover;
+
+            // zoom gate: hide ordinary labels when too zoomed out
+            if !forced && self.zoom < 0.7 { continue; }
+
+            let info = match &node.info { Some(i) => i, None => continue };
+
+            // node screen radius (same formula as the node-draw pass)
+            let n_ch = node.children.len();
+            let imp  = if n_ch > 0 { 1.0 + (n_ch as f32).ln() * 0.08 } else { 1.0 };
+            let base_r = NODE_RADIUS * imp;
+            let node_r = if forced {
+                (base_r * 1.6 * self.zoom.sqrt()).clamp(3.0, 22.0)
+            } else {
+                (base_r * self.zoom.sqrt()).clamp(2.0, 18.0)
+            };
+
+            // label text: always show name + PID so identical names are
+            // distinguishable; PID line dimmer than name
+            let name_line = info.name.as_str();
+            let pid_line  = format!("PID {}", info.pid);
+
+            // estimate bounding box (monospace: ~0.60 × font_size per char)
+            let char_w   = font_size * 0.60;
+            let line_h   = font_size * 1.25;
+            let text_w   = name_line.len().max(pid_line.len()) as f32 * char_w;
+            let text_h   = line_h * 2.0;
+
+            // place label to the right of the node, vertically centred
+            let lx = screen.x + node_r + 5.0;
+            let ly = screen.y - text_h * 0.5;
+            let label_rect = egui::Rect::from_min_size(
+                Pos2::new(lx - pad, ly - pad),
+                Vec2::new(text_w + pad * 2.0, text_h + pad * 2.0),
+            );
+
+            // collision check (forced nodes skip it)
+            if !forced {
+                if occupied.iter().any(|r| r.intersects(label_rect)) {
+                    continue;
                 }
             }
+            occupied.push(label_rect);
+
+            // solid background for contrast
+            let bg_alpha: u8 = if forced { 230 } else { 185 };
+            painter.rect_filled(
+                label_rect,
+                3.5,
+                Color32::from_rgba_premultiplied(6, 8, 20, bg_alpha),
+            );
+            painter.rect_stroke(
+                label_rect,
+                3.5,
+                Stroke::new(
+                    0.6,
+                    Color32::from_rgba_premultiplied(
+                        depth_color(node.depth).r(),
+                        depth_color(node.depth).g(),
+                        depth_color(node.depth).b(),
+                        if forced { 180 } else { 80 },
+                    ),
+                ),
+            );
+
+            // name line
+            let name_col = if is_selected {
+                Color32::WHITE
+            } else if is_hover {
+                Color32::from_rgb(230, 240, 255)
+            } else {
+                depth_color(node.depth)
+            };
+            painter.text(
+                Pos2::new(lx, ly),
+                egui::Align2::LEFT_TOP,
+                name_line,
+                FontId::monospace(font_size),
+                name_col,
+            );
+
+            // PID line (dimmer, slightly smaller)
+            let pid_fs  = (font_size * 0.88).max(7.5);
+            let pid_col = Color32::from_rgba_premultiplied(160, 175, 200, 200);
+            painter.text(
+                Pos2::new(lx, ly + line_h),
+                egui::Align2::LEFT_TOP,
+                &pid_line,
+                FontId::monospace(pid_fs),
+                pid_col,
+            );
         }
 
         // ── virtual root ──────────────────────────────────────────────────────
