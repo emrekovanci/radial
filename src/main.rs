@@ -518,7 +518,12 @@ impl RadialApp {
                 .map(|&pi| self.nodes[pi].children.len() == 1)
                 .unwrap_or(false);
 
-            if (non_leaf || sole_child) && seen.insert(idx) {
+            // Rule 5: direct child of the virtual root (depth 0) –
+            // these are top-level processes that appear alone on the
+            // first ring and need a label for orientation.
+            let root_child = node.depth == 0;
+
+            if (non_leaf || sole_child || root_child) && seen.insert(idx) {
                 to_label.push(idx);
             }
         }
